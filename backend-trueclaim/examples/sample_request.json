@@ -1,0 +1,70 @@
+{
+  "return_request": {
+    "return_id": "ret_20261202_001",
+    "reason_code": "defective",
+    "reason_text": "La cremallera de la chaqueta se rompió en el primer uso y tiene costura suelta.",
+    "language": "es",
+    "requested_at": "2026-12-02T14:30:00Z",
+    "return_channel": "portal",
+    "evidence_photos_count": 2,
+    "claimed_condition": "defective",
+    "refund_method": "original_payment",
+    "requested_refund_amount": 119.99
+  },
+  "customer": {
+    "customer_id": "cust_90125",
+    "account_created_at": "2025-05-10T09:15:00Z",
+    "total_orders_count": 8,
+    "total_returns_count": 1,
+    "returns_last_30d": 1,
+    "returns_last_90d": 1,
+    "lifetime_spend": 845.50,
+    "lifetime_refund_amount": 119.99,
+    "verified_email": true,
+    "prior_abusive_flags": 0,
+    "chargeback_count": 0,
+    "country_code": "ES"
+  },
+  "order": {
+    "order_id": "ord_778231",
+    "order_placed_at": "2026-11-24T11:00:00Z",
+    "delivered_at": "2026-11-28T16:45:00Z",
+    "total_amount": 119.99,
+    "currency": "EUR",
+    "payment_method": "card",
+    "discount_amount": 0.0,
+    "is_first_order": false,
+    "shipping_country": "ES",
+    "express_shipping": false
+  },
+  "order_item": {
+    "order_item_id": "item_55410",
+    "quantity_ordered": 1,
+    "quantity_returned": 1,
+    "unit_price": 119.99,
+    "discount_applied": 0.0,
+    "size_ordered": "M",
+    "color_ordered": "Navy",
+    "is_final_sale": false,
+    "was_gift": false
+  },
+  "product": {
+    "product_id": "prod_jacket_402",
+    "sku": "JKT-NVY-M-402",
+    "category": "apparel",
+    "subcategory": "outerwear",
+    "brand": "Northline",
+    "unit_cost": 48.0,
+    "historical_return_rate": 0.09,
+    "historical_defect_rate": 0.04,
+    "historical_fit_issue_rate": 0.03,
+    "is_high_value_item": false,
+    "fragile": false
+  },
+  "metadata": {
+    "source_system": "n8n_wf03",
+    "correlation_id": "corr_wf03_9981",
+    "workflow_id": "WF-03",
+    "persist_result": true
+  }
+}

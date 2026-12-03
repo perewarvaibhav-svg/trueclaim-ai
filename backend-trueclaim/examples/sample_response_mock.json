@@ -1,0 +1,66 @@
+{
+  "prediction_id": "pred_8f31c9a04e2b1d77",
+  "model_version": "untrained-0.0.0+mock",
+  "prediction_status": "mock_development",
+  "is_mock": true,
+  "predicted_class": "genuine_quality",
+  "class_probabilities": {
+    "abusive": 0.1149,
+    "genuine_quality": 0.5621,
+    "genuine_fit": 0.165,
+    "genuine_wrong_item": 0.158
+  },
+  "confidence": 0.5621,
+  "risk_indicators": [],
+  "nlp_findings": {
+    "nlp_status": "mock_development",
+    "is_mock": true,
+    "model_name": "xlm-roberta-base (mock-dev-heuristic)",
+    "detected_language": "es",
+    "script_type": "latin",
+    "text_length": 77,
+    "word_count": 14,
+    "has_meaningful_text": true,
+    "inferred_reason_theme": "genuine_quality",
+    "reason_code_consistency": "consistent",
+    "sentiment_signal": "negative",
+    "nlp_risk_score": 0.11215,
+    "class_signal_scores": {
+      "abusive": 0.11215,
+      "genuine_quality": 0.495327,
+      "genuine_fit": 0.196262,
+      "genuine_wrong_item": 0.196261
+    },
+    "key_phrases": [],
+    "notes": "MOCK DEVELOPMENT MODE: Heuristic multilingual lexicon signal used for API integration testing only."
+  },
+  "shap_explanations": {
+    "explanation_status": "mock_development",
+    "is_mock": true,
+    "target_class": "genuine_quality",
+    "base_value": 0.15,
+    "top_features": [
+      {
+        "feature": "evidence_photos_count",
+        "value": 2,
+        "shap_value": -0.16,
+        "impact_direction": "decreases_risk",
+        "description": "Mock development attribution proxy (not a trained TreeExplainer value)."
+      }
+    ],
+    "summary": "MOCK DEVELOPMENT MODE: Placeholder feature contributions generated for API integration testing only."
+  },
+  "recommended_action": "auto_approve",
+  "expected_cost": 22.909,
+  "action_expected_costs": [
+    { "action": "auto_approve", "expected_cost": 22.909 },
+    { "action": "inspect", "expected_cost": 23.48 },
+    { "action": "escalate", "expected_cost": 59.6347 }
+  ],
+  "decision_engine_version": "1.0.0",
+  "human_review_required": true,
+  "policy_note": "Predictions are probabilistic risk indicators, not proof of abuse. TrueClaim never automatically rejects customers; human review is preserved.",
+  "status_message": "MOCK DEVELOPMENT MODE: Probabilities are deterministic integration-testing placeholders, not trained CatBoost predictions.",
+  "request_id": "req_a1b2c3d4e5f60708",
+  "analyzed_at": "2026-12-02T14:30:01Z"
+}

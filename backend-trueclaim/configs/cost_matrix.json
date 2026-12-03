@@ -1,0 +1,25 @@
+{
+  "version": "1.0.0",
+  "currency": "USD",
+  "description": "Retailer cost matrix loaded by TrueClaim Decision Engine. Values represent expected operational & financial cost per (action, true_class) pair.",
+  "matrix": {
+    "auto_approve": {
+      "abusive": 120.0,
+      "genuine_quality": 10.0,
+      "genuine_fit": 8.0,
+      "genuine_wrong_item": 12.0
+    },
+    "inspect": {
+      "abusive": 35.0,
+      "genuine_quality": 22.0,
+      "genuine_fit": 20.0,
+      "genuine_wrong_item": 24.0
+    },
+    "escalate": {
+      "abusive": 18.0,
+      "genuine_quality": 65.0,
+      "genuine_fit": 70.0,
+      "genuine_wrong_item": 60.0
+    }
+  }
+}

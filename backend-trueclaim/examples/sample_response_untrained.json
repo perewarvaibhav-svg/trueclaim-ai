@@ -1,0 +1,52 @@
+{
+  "prediction_id": "pred_2c44d8f01a993b12",
+  "model_version": "untrained-0.0.0",
+  "prediction_status": "model_not_trained",
+  "is_mock": false,
+  "predicted_class": null,
+  "class_probabilities": null,
+  "confidence": null,
+  "risk_indicators": [
+    {
+      "code": "MODEL_NOT_TRAINED",
+      "category": "system",
+      "severity": "high",
+      "description": "Trained ML model artifacts are absent; manual human review required.",
+      "value": true
+    }
+  ],
+  "nlp_findings": {
+    "nlp_status": "model_not_loaded",
+    "is_mock": false,
+    "model_name": "xlm-roberta-base",
+    "detected_language": "es",
+    "script_type": "latin",
+    "text_length": 77,
+    "word_count": 14,
+    "has_meaningful_text": true,
+    "inferred_reason_theme": null,
+    "reason_code_consistency": "not_evaluated_model_not_loaded",
+    "sentiment_signal": null,
+    "nlp_risk_score": null,
+    "class_signal_scores": null,
+    "key_phrases": [],
+    "notes": "Fine-tuned multilingual transformer weights are not loaded. Returning deterministic text metadata only without fabricated NLP scores."
+  },
+  "shap_explanations": {
+    "explanation_status": "model_not_trained",
+    "is_mock": false,
+    "target_class": "abusive",
+    "base_value": null,
+    "top_features": [],
+    "summary": "Trained CatBoost model is not available; SHAP explanations cannot be computed."
+  },
+  "recommended_action": null,
+  "expected_cost": null,
+  "action_expected_costs": [],
+  "decision_engine_version": "1.0.0",
+  "human_review_required": true,
+  "policy_note": "Predictions are probabilistic risk indicators, not proof of abuse. TrueClaim never automatically rejects customers; human review is preserved.",
+  "status_message": "Trained CatBoost model artifact not found. Human review is required.",
+  "request_id": "req_91a2b3c4d5e60001",
+  "analyzed_at": "2026-12-02T14:30:01Z"
+}
