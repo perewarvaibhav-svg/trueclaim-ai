@@ -1,0 +1,41 @@
+# R2 submission requirements: exclude datasets, downloaded/trained models, secrets, and local dependencies
+data/
+models/
+.env
+.env.*
+!.env.example
+!.env.docker.example
+.n8n-local/
+n8n_data/
+.venv/
+venv/
+env/
+node_modules/
+
+# Python caches & artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+catboost_info/
+
+# Next.js build artifacts
+.next/
+out/
+build/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Local evaluation outputs (submission/ CSVs MUST remain tracked)
+score.json
+**/score.json
+
+# OS / IDE
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

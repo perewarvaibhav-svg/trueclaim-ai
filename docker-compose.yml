@@ -1,0 +1,82 @@
+services:
+  backend:
+    build:
+      context: ./FULL_CODE/backend-trueclaim
+      dockerfile: Dockerfile
+    container_name: trueclaim-backend
+    env_file:
+      - ${RETURNIQ_ENV_FILE:-./FULL_CODE/backend-trueclaim/.env}
+    environment:
+      RETURNIQ_HOST: 0.0.0.0
+      RETURNIQ_PORT: 8000
+      RETURNIQ_MODELS_DIR: /app/models
+      RETURNIQ_COST_MATRIX_PATH: /app/configs/cost_matrix.json
+      RETURNIQ_R2_DATA_DIR: /data
+      RETURNIQ_R2_SUBMISSION_DIR: /submission
+    volumes:
+      - ./FULL_CODE/backend-trueclaim/models:/app/models:ro
+      - ./FULL_CODE/data:/data:ro
+      - ./submission:/submission:ro
+    ports:
+      - "127.0.0.1:${RETURNIQ_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+    restart: unless-stopped
+    networks:
+      - trueclaim_net
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.31.6
+    container_name: trueclaim-n8n
+    depends_on:
+      backend:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/opt/trueclaim/scripts/n8n-entrypoint.sh"]
+    environment:
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      WEBHOOK_URL: ${N8N_WEBHOOK_URL:-http://127.0.0.1:5678/}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?Set N8N_ENCRYPTION_KEY in shell or .env.docker before starting Compose}
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+      DB_TYPE: sqlite
+      N8N_BACKEND_BASE_URL: http://backend:8000
+      N8N_TRUSTED_ORGANIZATION_IDS: ${N8N_TRUSTED_ORGANIZATION_IDS:?Set N8N_TRUSTED_ORGANIZATION_IDS before starting Compose}
+      N8N_STAGE2_WEBHOOK_HEADER_NAME: ${N8N_STAGE2_WEBHOOK_HEADER_NAME:-X-Webhook-Token}
+      N8N_STAGE2_WEBHOOK_SECRET: ${N8N_STAGE2_WEBHOOK_SECRET:?Set N8N_STAGE2_WEBHOOK_SECRET before starting Compose}
+      N8N_STAGE2_MIN_CONFIDENCE: ${N8N_STAGE2_MIN_CONFIDENCE:-0.7}
+      N8N_STAGE2_MIN_THOROUGH_CHECKS: ${N8N_STAGE2_MIN_THOROUGH_CHECKS:-4}
+      N8N_AUTO_PUBLISH_STAGE2: ${N8N_AUTO_PUBLISH_STAGE2:-false}
+      ENVIRONMENT: ${RETURNIQ_ENVIRONMENT:-development}
+      RETURNIQ_REQUIRE_VERIFIED_AUTH: ${RETURNIQ_REQUIRE_VERIFIED_AUTH:-false}
+      RETURNIQ_N8N_WEBHOOK_SHARED_SECRET: ${RETURNIQ_N8N_WEBHOOK_SHARED_SECRET:-}
+      RETURNIQ_N8N_BACKEND_BEARER_TOKEN: ${RETURNIQ_N8N_BACKEND_BEARER_TOKEN:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/opt/trueclaim/workflows:ro
+      - ./scripts:/opt/trueclaim/scripts:ro
+    ports:
+      - "127.0.0.1:${N8N_PORT:-5678}:5678"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - trueclaim_net
+
+volumes:
+  n8n_data:
+
+networks:
+  trueclaim_net:
+    driver: bridge

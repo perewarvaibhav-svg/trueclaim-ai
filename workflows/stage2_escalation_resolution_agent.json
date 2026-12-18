@@ -1,0 +1,684 @@
+{
+  "name": "TrueClaim – Autonomous Stage-2 Escalation Resolution Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "trueclaim/escalation",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "9eda92c3-bdaf-4003-8368-cc35a6e21a4a",
+      "name": "Receive Stage-1 Escalation",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        192
+      ],
+      "webhookId": "bfccb191-b0cf-4f26-be2c-7bc20c0495d4",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "trueclaim-webhook-header-auth",
+          "name": "TrueClaim Escalation Webhook Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c1",
+              "name": "backend_base_url",
+              "type": "string",
+              "value": "<__PLACEHOLDER_VALUE__Backend base URL, e.g. http://127.0.0.1:8000 (no trailing slash)__>"
+            },
+            {
+              "id": "c2",
+              "name": "org_header_name",
+              "type": "string",
+              "value": "X-Organization-ID"
+            },
+            {
+              "id": "c2b",
+              "name": "actor_header_name",
+              "type": "string",
+              "value": "X-Actor-ID"
+            },
+            {
+              "id": "c2c",
+              "name": "actor_id",
+              "type": "string",
+              "value": "n8n_stage2_workflow"
+            },
+            {
+              "id": "c3",
+              "name": "min_confidence",
+              "type": "number",
+              "value": 0.7
+            },
+            {
+              "id": "c4",
+              "name": "min_thorough_checks",
+              "type": "number",
+              "value": 4
+            },
+            {
+              "id": "c5",
+              "name": "trusted_organization_ids",
+              "type": "string",
+              "value": "<__PLACEHOLDER_VALUE__Comma-separated organization IDs this deployment may process (trusted allow-list; events for other organizations are rejected)__>"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "513e5057-3658-4b22-8aa4-6d6df2dea4fb",
+      "name": "Deployment Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        272,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst execId = String($execution.id);\nconst receivedAt = new Date().toISOString();\nconst isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);\nconst clean = (v) => (v === undefined || v === null) ? '' : String(v).trim();\nconst isPlaceholder = (v) => clean(v).indexOf('PLACEHOLDER_VALUE') !== -1;\n\nfunction getHeader(headers, targetName) {\n  if (!isObj(headers)) return '';\n  const target = clean(targetName).toLowerCase();\n  if (!target) return '';\n  for (const k of Object.keys(headers)) {\n    if (String(k).toLowerCase() === target) return clean(headers[k]);\n  }\n  return '';\n}\n\nfunction canonicalStringify(val) {\n  if (val === null || typeof val !== 'object') return JSON.stringify(val);\n  if (Array.isArray(val)) return '[' + val.map((x) => canonicalStringify(x)).join(',') + ']';\n  const keys = Object.keys(val).sort();\n  return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalStringify(val[k])).join(',') + '}';\n}\n\nfunction stableHash(val) {\n  const s = canonicalStringify(val);\n  let h1 = 0x811c9dc5;\n  let h2 = 0x9e3779b9;\n  for (let i = 0; i < s.length; i++) {\n    const ch = s.charCodeAt(i);\n    h1 ^= ch;\n    h1 = Math.imul(h1, 0x01000193) >>> 0;\n    h2 = (Math.imul(h2, 33) ^ ch) >>> 0;\n  }\n  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');\n}\n\ntry {\n  const body = isObj(item.body) ? item.body : null;\n  const headers = isObj(item.headers) ? item.headers : {};\n  const ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;\n  const src = body || {};\n\n  const payloadObj = src.payload === undefined ? null : src.payload;\n  const payloadReturnId = (isObj(payloadObj) && isObj(payloadObj.return_request)) ? clean(payloadObj.return_request.return_id) : '';\n  const callerExecId = clean(src.n8n_execution_id);\n  const callerEventId = clean(src.event_id) || getHeader(headers, 'x-idempotency-key') || getHeader(headers, 'x-event-id');\n\n  const f = {\n    return_id: clean(src.return_id) || payloadReturnId,\n    prediction_id: clean(src.prediction_id),\n    investigation_id: clean(src.investigation_id),\n    organization_id: clean(src.organization_id),\n    workflow_id: clean(src.workflow_id),\n    caller_n8n_execution_id: callerExecId,\n    n8n_execution_id: callerExecId || execId,\n    event_id: callerEventId,\n    trigger_reason: clean(src.trigger_reason).slice(0, 512),\n    escalation_reason: clean(src.escalation_reason).slice(0, 512),\n  };\n\n  let error_code = null, error_message = null, http_status = 400;\n  const fail = (c, m, h) => { if (!error_code) { error_code = c; error_message = m; http_status = h; } };\n\n  if (!body) fail('MALFORMED_EVENT', 'Request body must be a JSON object', 400);\n  else if (!f.organization_id || !ID_RE.test(f.organization_id)) fail('MISSING_ORGANIZATION', 'organization_id is missing or malformed', 400);\n\n  // Tenant trust: body organization_id must match configured allow-list and optional org header.\n  if (!error_code) {\n    const trustedRaw = clean(item.trusted_organization_ids);\n    if (!trustedRaw || isPlaceholder(trustedRaw)) {\n      fail('ORGANIZATION_MISMATCH', 'Trusted organization allow-list is not configured; organization cannot be verified', 403);\n    } else {\n      const trusted = trustedRaw.split(',').map((s) => s.trim()).filter(Boolean);\n      if (trusted.indexOf(f.organization_id) === -1) fail('ORGANIZATION_MISMATCH', 'organization_id is not in the trusted organization list', 403);\n    }\n  }\n  if (!error_code) {\n    const hn = clean(item.org_header_name || 'X-Organization-ID');\n    if (hn && !isPlaceholder(hn)) {\n      const hdrOrg = getHeader(headers, hn);\n      if (hdrOrg && hdrOrg !== f.organization_id) fail('ORGANIZATION_MISMATCH', 'Organization header does not match organization_id in body', 403);\n    }\n  }\n\n  // Validate optional structures before ID/source checks.\n  if (!error_code && payloadObj !== null && !isObj(payloadObj)) fail('MALFORMED_EVENT', 'payload must be a JSON object', 400);\n  const n8nWf = src.n8n_workflow === undefined ? null : src.n8n_workflow;\n  if (!error_code && n8nWf !== null && !isObj(n8nWf) && !Array.isArray(n8nWf)) fail('MALFORMED_EVENT', 'n8n_workflow must be an object or array', 400);\n  const n8nItem = src.n8n_item_data === undefined ? null : src.n8n_item_data;\n  if (!error_code && n8nItem !== null && !isObj(n8nItem) && !Array.isArray(n8nItem)) fail('MALFORMED_EVENT', 'n8n_item_data must be an object or array', 400);\n\n  // Validate identifiers: backend can resolve return_id from investigation_id, prediction_id, payload, or n8n_item_data.\n  if (!error_code && f.return_id && !ID_RE.test(f.return_id)) fail('INVALID_RETURN_ID', 'return_id is malformed', 400);\n  if (!error_code && f.prediction_id && !ID_RE.test(f.prediction_id)) fail('MISSING_INVESTIGATION_DATA', 'prediction_id is malformed', 422);\n  if (!error_code && f.investigation_id && !ID_RE.test(f.investigation_id)) fail('MISSING_INVESTIGATION_DATA', 'investigation_id is malformed', 422);\n  if (!error_code && f.workflow_id && !ID_RE.test(f.workflow_id)) fail('MALFORMED_EVENT', 'workflow_id is malformed', 400);\n  if (!error_code && f.caller_n8n_execution_id && !ID_RE.test(f.caller_n8n_execution_id)) fail('MALFORMED_EVENT', 'n8n_execution_id is malformed', 400);\n  if (!error_code && f.event_id && !ID_RE.test(f.event_id)) fail('MALFORMED_EVENT', 'event_id or idempotency key is malformed', 400);\n\n  const hasBackendResolver = !!(f.return_id || f.investigation_id || f.prediction_id || payloadObj || n8nWf || n8nItem);\n  if (!error_code && !hasBackendResolver) {\n    fail('INVALID_RETURN_ID', 'Provide return_id or a valid investigation_id / prediction_id / payload context', 400);\n  }\n\n  // Backend URL configuration must be valid before any call reaches HTTP Request node.\n  const baseUrlRaw = clean(item.backend_base_url);\n  if (!error_code) {\n    let urlOk = false;\n    if (baseUrlRaw && !isPlaceholder(baseUrlRaw)) {\n      urlOk = /^https?:\\/\\/([A-Za-z0-9][A-Za-z0-9_.-]*|\\[[0-9A-Fa-f:]+\\])(:[0-9]{1,5})?(\\/[^\\s?#]*)?$/i.test(baseUrlRaw);\n    }\n    if (!urlOk) fail('CONFIGURATION_ERROR', 'backend_base_url is empty, a placeholder, or not a valid http(s) URL', 500);\n  }\n\n  // Build scoped idempotency key: never share bare organization_id + return_id across separate investigations.\n  const dedupeParts = [\n    'org:' + (f.organization_id || 'missing'),\n    'ret:' + (f.return_id || 'backend_resolved'),\n  ];\n  if (f.investigation_id) dedupeParts.push('inv:' + f.investigation_id);\n  if (f.prediction_id) dedupeParts.push('pred:' + f.prediction_id);\n  const explicitEventKey = f.event_id || f.caller_n8n_execution_id;\n  if (explicitEventKey) dedupeParts.push('evt:' + explicitEventKey);\n  if (!f.investigation_id && !f.prediction_id && !explicitEventKey) {\n    dedupeParts.push('fp:' + stableHash({\n      workflow_id: f.workflow_id || null,\n      trigger_reason: f.trigger_reason || null,\n      escalation_reason: f.escalation_reason || null,\n      payload: payloadObj,\n      n8n_workflow: n8nWf,\n      n8n_item_data: n8nItem,\n    }));\n  }\n  const dedupeKey = dedupeParts.join('|');\n\n  const valid = !error_code;\n  const isConfigError = error_code === 'CONFIGURATION_ERROR';\n  const baseUrl = clean(item.backend_base_url).replace(/\\/+$/, '');\n\n  const errorResponse = valid ? null : {\n    status: isConfigError ? 'configuration_error' : 'rejected_invalid_event',\n    execution_status: 'failed',\n    outcome: isConfigError ? 'configuration_error' : 'invalid_event',\n    routing_outcome: 'error',\n    verdict: null,\n    confidence: null,\n    human_review_required: isConfigError,\n    human_review_reasons: isConfigError ? [error_code] : [],\n    execution_id: execId,\n    workflow_execution_id: execId,\n    n8n_execution_id: f.caller_n8n_execution_id || null,\n    organization_id: f.organization_id || null,\n    return_id: f.return_id || null,\n    investigation_id: f.investigation_id || null,\n    stage2_escalation_record_id: null,\n    thorough_checks: [],\n    supporting_evidence: null,\n    reasoning_summary: null,\n    backend_http_status: null,\n    error_code,\n    error_details: { error_code, message: error_message },\n    message: error_message,\n    received_at: receivedAt,\n  };\n\n  return [{ json: {\n    valid,\n    ...f,\n    payload: payloadObj,\n    n8n_workflow: n8nWf,\n    n8n_item_data: n8nItem,\n    dedupe_key: dedupeKey,\n    received_at: receivedAt,\n    workflow_execution_id: execId,\n    backend_base_url: baseUrl,\n    org_header_name: clean(item.org_header_name) || 'X-Organization-ID',\n    actor_header_name: clean(item.actor_header_name) || 'X-Actor-ID',\n    actor_id: clean(item.actor_id) || 'n8n_stage2_workflow',\n    min_confidence: item.min_confidence,\n    min_thorough_checks: item.min_thorough_checks,\n    error_code,\n    http_status: valid ? 200 : http_status,\n    response: errorResponse,\n  } }];\n} catch (e) {\n  return [{ json: {\n    valid: false,\n    error_code: 'WORKFLOW_EXECUTION_FAILURE',\n    http_status: 500,\n    response: {\n      status: 'failed_routed_to_human_review',\n      execution_status: 'failed',\n      outcome: 'sent_for_human_review',\n      routing_outcome: 'human_review',\n      verdict: null,\n      confidence: null,\n      human_review_required: true,\n      human_review_reasons: ['WORKFLOW_EXECUTION_FAILURE'],\n      execution_id: execId,\n      workflow_execution_id: execId,\n      n8n_execution_id: null,\n      organization_id: null,\n      return_id: null,\n      investigation_id: null,\n      stage2_escalation_record_id: null,\n      thorough_checks: [],\n      supporting_evidence: null,\n      reasoning_summary: null,\n      backend_http_status: null,\n      error_code: 'WORKFLOW_EXECUTION_FAILURE',\n      error_details: { error_code: 'WORKFLOW_EXECUTION_FAILURE', message: 'Input validation step failed unexpectedly' },\n      message: 'Input validation step failed unexpectedly',\n      received_at: receivedAt,\n    },\n  } }];\n}"
+      },
+      "id": "c792d65c-f062-4750-b1f9-8180309f39f6",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "004e6b77-69ae-4170-ae85-3e5c894c645c",
+      "name": "Is Input Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        720,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// LIMITATION: $getWorkflowStaticData('global') is single-instance n8n storage for dev/hackathon demos.\n// It does not provide distributed cross-worker locking and does not persist across manual editor runs.\n// Authoritative distributed idempotency for retries is additionally enforced in FastAPI EscalationService.\n// Claims transition: 'processing' (30 min TTL) -> 'done' (7d TTL on success) or deleted on failure.\nconst item = $input.first().json;\ntry {\n  const sd = $getWorkflowStaticData('global');\n  sd.claims = sd.claims || {};\n  const now = Date.now();\n  const TTL = 7 * 24 * 3600 * 1000;\n  const IN_FLIGHT = 30 * 60 * 1000;\n  for (const k of Object.keys(sd.claims)) {\n    const c = sd.claims[k];\n    const exp = (c && c.state === 'processing') ? IN_FLIGHT : TTL;\n    if (!c || (now - c.ts > exp)) delete sd.claims[k];\n  }\n  const existing = sd.claims[item.dedupe_key];\n  const duplicate = !!existing && (existing.state === 'done' || (existing.state === 'processing' && now - existing.ts < IN_FLIGHT));\n  if (!duplicate) {\n    sd.claims[item.dedupe_key] = {\n      state: 'processing',\n      ts: now,\n      execution_id: item.workflow_execution_id,\n      organization_id: item.organization_id,\n      return_id: item.return_id || null,\n      investigation_id: item.investigation_id || null,\n    };\n  }\n  return [{ json: {\n    ...item,\n    proceed: !duplicate,\n    http_status: 200,\n    response: duplicate ? {\n      status: 'duplicate_ignored',\n      execution_status: 'duplicate_ignored',\n      outcome: 'duplicate',\n      routing_outcome: 'duplicate',\n      verdict: null,\n      confidence: null,\n      human_review_required: false,\n      human_review_reasons: [],\n      error_code: 'DUPLICATE_EVENT',\n      error_details: { error_code: 'DUPLICATE_EVENT', message: 'Duplicate Stage-2 investigation event ignored cleanly.' },\n      dedupe_key: item.dedupe_key,\n      return_id: item.return_id || null,\n      organization_id: item.organization_id,\n      investigation_id: item.investigation_id || null,\n      stage2_escalation_record_id: existing.stage2_escalation_record_id || null,\n      execution_id: item.workflow_execution_id,\n      original_execution_id: existing.execution_id,\n      workflow_execution_id: item.workflow_execution_id,\n      backend_http_status: null,\n      thorough_checks: [],\n      supporting_evidence: null,\n      reasoning_summary: null,\n      idempotency_note: 'n8n workflow static data provides single-instance demo protection; backend EscalationService enforces persisted deduplication.',\n    } : null,\n  } }];\n} catch (e) {\n  return [{ json: {\n    ...item,\n    proceed: false,\n    http_status: 500,\n    response: {\n      status: 'failed_routed_to_human_review',\n      execution_status: 'failed',\n      outcome: 'sent_for_human_review',\n      routing_outcome: 'human_review',\n      verdict: null,\n      confidence: null,\n      human_review_required: true,\n      human_review_reasons: ['WORKFLOW_EXECUTION_FAILURE'],\n      error_code: 'WORKFLOW_EXECUTION_FAILURE',\n      error_details: { error_code: 'WORKFLOW_EXECUTION_FAILURE', message: 'Duplicate check failed unexpectedly; event not processed' },\n      execution_id: item.workflow_execution_id,\n      workflow_execution_id: item.workflow_execution_id,\n      organization_id: item.organization_id || null,\n      return_id: item.return_id || null,\n      investigation_id: item.investigation_id || null,\n      stage2_escalation_record_id: null,\n      backend_http_status: null,\n      thorough_checks: [],\n      supporting_evidence: null,\n      reasoning_summary: null,\n    },\n  } }];\n}"
+      },
+      "id": "fce895c9-4b8a-471f-922d-aee93692d75e",
+      "name": "Duplicate Guard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.proceed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0655a3b1-87d2-40b6-ab8e-e94e041a659e",
+      "name": "Is New Event",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1024,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.backend_base_url }}/api/v1/escalations/automate",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "={{ $json.org_header_name || 'X-Organization-ID' }}",
+              "value": "={{ $json.organization_id }}"
+            },
+            {
+              "name": "={{ $json.actor_header_name || 'X-Actor-ID' }}",
+              "value": "={{ $json.actor_id || 'n8n_stage2_workflow' }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { return_id: $json.return_id || undefined, prediction_id: $json.prediction_id || undefined, investigation_id: $json.investigation_id || undefined, workflow_id: $json.workflow_id || undefined, payload: $json.payload ?? undefined, n8n_workflow: $json.n8n_workflow ?? undefined, n8n_item_data: $json.n8n_item_data ?? undefined, n8n_execution_id: $json.caller_n8n_execution_id || undefined, trigger_reason: $json.trigger_reason || undefined } }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 120000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "42a6602d-3f18-4be3-ac36-ba4133104ecd",
+      "name": "Call Stage-2 Investigation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1328,
+        128
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "trueclaim-backend-service-auth",
+          "name": "TrueClaim FastAPI Service Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Evaluates FastAPI POST /api/v1/escalations/automate responses against EscalationAutomationAgent & EscalationAutomationPublic.\nconst RECOGNIZED_CHECKS = [\n  'stage1_probability_and_shap',\n  'multilingual_nlp_claim_intent',\n  'customer_behaviour_and_repetition',\n  'product_defect_and_size_chart',\n  'evidence_chain_verification',\n  'counterfactual_sensitivity_probe',\n];\nconst ALLOWED_STATUSES = ['completed', 'skipped', 'warning'];\nconst ALLOWED_FAVORS = ['accept', 'reject', 'neutral'];\nconst ALLOWED_EXECUTION_MODES = ['llm_live', 'llm_not_configured', 'mock_development'];\n\n// Verified directly against app/agents/escalation_agent.py (_run_thorough_checks):\n// - Unconditional essential checks always emitted:\n//   1) stage1_probability_and_shap ('completed' when Stage-1 prediction exists; 'warning' if prediction missing)\n//   2) evidence_chain_verification ('completed')\n// - Conditional checks (depending on whether prediction & payload exist):\n//   3) multilingual_nlp_claim_intent (when prediction != None)\n//   4) customer_behaviour_and_repetition (when payload != None)\n//   5) product_defect_and_size_chart (when payload != None)\n//   6) counterfactual_sensitivity_probe ('completed' when payload != None; 'skipped' otherwise)\nconst ESSENTIAL_CHECKS = [\n  'stage1_probability_and_shap',\n  'evidence_chain_verification',\n];\nconst ESSENTIAL_CHECKS_VERIFIED = true;\n\nconst str = (v) => (v === undefined || v === null) ? '' : String(v).trim();\nconst isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);\n\nlet ctx = {};\nlet ctxError = null;\ntry {\n  const c = $('Duplicate Guard').first().json;\n  if (!isObj(c)) throw new Error('empty');\n  ctx = c;\n} catch (e) {\n  ctxError = 'Duplicate Guard context unavailable';\n}\n\nlet res = {};\ntry {\n  const first = $input.all().map((i) => i.json)[0];\n  res = isObj(first) ? first : {};\n} catch (e) {\n  res = {};\n}\n\nconst pick = (k) => (ctx[k] === undefined ? null : ctx[k]);\nconst ctxFields = {\n  return_id: pick('return_id'),\n  prediction_id: pick('prediction_id'),\n  investigation_id: pick('investigation_id'),\n  organization_id: pick('organization_id'),\n  workflow_id: pick('workflow_id'),\n  caller_n8n_execution_id: pick('caller_n8n_execution_id'),\n  n8n_execution_id: pick('n8n_execution_id'),\n  trigger_reason: pick('trigger_reason'),\n  escalation_reason: pick('escalation_reason'),\n  dedupe_key: pick('dedupe_key'),\n  received_at: pick('received_at'),\n  workflow_execution_id: pick('workflow_execution_id'),\n};\n\nconst safeStatus = () => {\n  const n = Number(res.statusCode);\n  return (res.statusCode !== undefined && res.statusCode !== null && Number.isFinite(n)) ? n : null;\n};\n\nfunction parseBody(raw) {\n  if (isObj(raw)) return raw;\n  if (typeof raw === 'string' && raw.trim().startsWith('{')) {\n    try { const p = JSON.parse(raw); return isObj(p) ? p : null; } catch (e) { return null; }\n  }\n  return null;\n}\n\nfunction extractBackendErrorText(bodyObj, resError) {\n  if (isObj(bodyObj) && isObj(bodyObj.error)) {\n    const code = str(bodyObj.error.code);\n    const msg = str(bodyObj.error.message);\n    return (code && msg) ? `${code}: ${msg}` : (msg || code);\n  }\n  if (isObj(bodyObj) && bodyObj.detail) return str(bodyObj.detail);\n  if (isObj(resError)) return str(resError.message || resError.description || resError.code);\n  if (typeof resError === 'string') return str(resError);\n  return '';\n}\n\nlet out;\ntry {\n  out = evaluate();\n  if (!out || (out.route !== 'accept' && out.route !== 'reject' && out.route !== 'review')) throw new Error('bad route');\n  if (out.route !== 'review' && (out.error_code || out.review_reason)) throw new Error('inconsistent route');\n} catch (e) {\n  out = {\n    route: 'review',\n    review_reason: 'WORKFLOW_EXECUTION_FAILURE',\n    review_reasons: ['WORKFLOW_EXECUTION_FAILURE'],\n    error_code: 'WORKFLOW_EXECUTION_FAILURE',\n    error_message: 'Response evaluation failed unexpectedly',\n    http_status: 500,\n    backend_http_status: safeStatus(),\n    backend_response: parseBody(res.body) || (res.body === undefined ? null : res.body),\n    checks_evaluation: null,\n    evidence_assessment: { missing_essential_checks: [], skipped_checks: [], warning_checks: [], conflicting_signals: [] },\n    resolved_return_id: ctxFields.return_id,\n    resolved_investigation_id: ctxFields.investigation_id,\n  };\n}\nconst merged = {\n  ...ctxFields,\n  ...out,\n  return_id: out.resolved_return_id || ctxFields.return_id,\n  investigation_id: out.resolved_investigation_id || ctxFields.investigation_id,\n  request_context: ctxFields,\n};\nreturn [{ json: merged }];\n\nfunction evaluate() {\n  const status = safeStatus();\n  const body = parseBody(res.body);\n  const backendErrTxt = extractBackendErrorText(body, res.error);\n  let error_code = null, error_message = null, http_status = 200;\n  const fail = (c, m, h) => { if (!error_code) { error_code = c; error_message = m; http_status = h; } };\n  const reviewReasons = [];\n  let checksEval = null;\n  let evidenceAssessment = { missing_essential_checks: [], skipped_checks: [], warning_checks: [], conflicting_signals: [] };\n\n  const ctxOrg = str(ctx.organization_id);\n  const ctxReturn = str(ctx.return_id);\n  const ctxInv = str(ctx.investigation_id);\n\n  if (ctxError) fail('WORKFLOW_EXECUTION_FAILURE', ctxError, 500);\n  else if (!ctxOrg) fail('ORGANIZATION_MISMATCH', 'Request context is missing organization_id; tenant validation impossible', 403);\n\n  if (!error_code) {\n    const isTimeoutErr = /timeout|ETIMEDOUT|ESOCKETTIMEDOUT|ECONNABORTED|timed out/i.test(backendErrTxt);\n    if (status === 408 || status === 504 || (res.error && isTimeoutErr && (status === null || status >= 500))) {\n      fail('BACKEND_TIMEOUT', backendErrTxt || 'Backend request timed out before returning a Stage-2 verdict', 504);\n    } else if (res.error || status === null) {\n      fail('BACKEND_UNAVAILABLE', backendErrTxt || 'No response from backend (network error or service unreachable)', 502);\n    } else if (status === 401) {\n      fail('AUTHENTICATION_FAILURE', backendErrTxt || 'Backend rejected credentials', 401);\n    } else if (status === 403) {\n      fail('ORGANIZATION_MISMATCH', backendErrTxt || 'Backend refused access (organization scope mismatch)', 403);\n    } else if (status === 404) {\n      fail('BACKEND_RESOURCE_NOT_FOUND', backendErrTxt || 'Backend could not find the requested return, workflow, or investigation', 404);\n    } else if (status === 400 || status === 409 || status === 422) {\n      fail('MISSING_INVESTIGATION_DATA', backendErrTxt || ('Backend rejected request (HTTP ' + status + ')'), status);\n    } else if (status === 429 || status >= 500) {\n      fail('BACKEND_UNAVAILABLE', backendErrTxt || ('Backend unavailable (HTTP ' + status + ')'), 502);\n    } else if (status < 200 || status >= 300) {\n      fail('BACKEND_ERROR', backendErrTxt || ('Unexpected backend status ' + status), 502);\n    } else if (!body) {\n      fail('MALFORMED_AI_RESPONSE', 'Backend 2xx response is not a JSON object', 502);\n    }\n  }\n\n  let resolvedReturn = ctxReturn || null;\n  let resolvedInv = ctxInv || null;\n  if (!error_code) {\n    const bo = str(body.organization_id);\n    const br = str(body.return_id);\n    const bi = str(body.investigation_id);\n    if (!bo || !br) fail('MALFORMED_AI_RESPONSE', 'Backend response is missing organization_id or return_id', 502);\n    else if (bo !== ctxOrg) fail('ORGANIZATION_MISMATCH', 'Backend response organization_id does not match request', 403);\n    else if (ctxReturn && br !== ctxReturn) fail('MALFORMED_AI_RESPONSE', 'Backend response return_id does not match request', 502);\n    else if (ctxInv && bi && bi !== ctxInv) fail('MALFORMED_AI_RESPONSE', 'Backend response investigation_id does not match request', 502);\n    else {\n      resolvedReturn = br;\n      if (bi) resolvedInv = bi;\n    }\n  }\n\n  const validPoints = (v) => Array.isArray(v) && v.every((p) => (typeof p === 'string' && p.trim() !== '') || (isObj(p) && Object.keys(p).length > 0));\n  let verdict = null, confidence = null;\n\n  if (!error_code) {\n    const bad = [];\n    if (str(body.id) === '') bad.push('id');\n    verdict = typeof body.verdict === 'string' ? body.verdict.trim().toLowerCase() : null;\n    if (verdict !== 'accept' && verdict !== 'reject') bad.push('verdict');\n    const vc = body.verdict_confidence;\n    if (typeof vc !== 'number' || !Number.isFinite(vc) || vc < 0 || vc > 1) bad.push('verdict_confidence');\n    else confidence = vc;\n    if (typeof body.is_maybe_true !== 'boolean') bad.push('is_maybe_true');\n    if (typeof body.is_confirmed_abusive !== 'boolean') bad.push('is_confirmed_abusive');\n    if (!Array.isArray(body.why_escalated)) bad.push('why_escalated');\n    if (!Array.isArray(body.thorough_checks)) bad.push('thorough_checks');\n    if (!validPoints(body.supporting_abuse_points)) bad.push('supporting_abuse_points');\n    if (!validPoints(body.accept_plausibility_points)) bad.push('accept_plausibility_points');\n    if (typeof body.reasoning_summary !== 'string') bad.push('reasoning_summary');\n    if (typeof body.counterfactual_flipped !== 'boolean') bad.push('counterfactual_flipped');\n    const em = str(body.agent_execution_mode);\n    if (ALLOWED_EXECUTION_MODES.indexOf(em) === -1) bad.push('agent_execution_mode');\n    if (bad.length) fail('MALFORMED_AI_RESPONSE', 'Missing or invalid fields in Stage-2 response: ' + bad.join(', '), 502);\n  }\n\n  let route = 'review';\n  if (!error_code) {\n    const t = Number(ctx.min_confidence);\n    const minConf = (Number.isFinite(t) && t > 0 && t <= 1) ? t : 0.7;\n    const mc = Number(ctx.min_thorough_checks);\n    const minCompleted = (Number.isFinite(mc) && mc >= 1) ? Math.floor(mc) : 4;\n\n    checksEval = validateChecks(body.thorough_checks, minCompleted);\n    evidenceAssessment.missing_essential_checks = checksEval.missing_essential_checks;\n    evidenceAssessment.skipped_checks = checksEval.skipped_checks;\n    evidenceAssessment.warning_checks = checksEval.warning_checks;\n\n    if (!checksEval.ok) {\n      if (checksEval.missing_essential_checks.length > 0 || checksEval.skipped_count > 0 || checksEval.completed_count < minCompleted) {\n        reviewReasons.push('missing_evidence');\n      }\n      if (checksEval.warning_count > 0) reviewReasons.push('check_warnings_present');\n      if (checksEval.malformed_or_unknown_issues.length > 0) reviewReasons.push('checks_not_validated');\n    }\n    if (!(confidence >= minConf)) reviewReasons.push('low_confidence');\n    if (str(body.reasoning_summary) === '') reviewReasons.push('missing_reasoning_summary');\n    if (/dispute|chargeback/i.test(str(ctx.escalation_reason) + ' ' + str(ctx.trigger_reason))) reviewReasons.push('customer_dispute');\n\n    const evCheck = checksEval.by_name['evidence_chain_verification'] || null;\n    if (verdict === 'reject') {\n      if (body.is_confirmed_abusive !== true) reviewReasons.push('reject_without_confirmed_abuse');\n      if (body.is_maybe_true !== false) {\n        reviewReasons.push('conflicting_evidence');\n        evidenceAssessment.conflicting_signals.push('verdict=reject conflicts with is_maybe_true=true');\n      }\n      if (evCheck && evCheck.favors === 'accept') {\n        reviewReasons.push('conflicting_evidence');\n        evidenceAssessment.conflicting_signals.push('verdict=reject conflicts with supporting evidence_chain_verification');\n      }\n      if (body.counterfactual_flipped === true && (!evCheck || evCheck.favors !== 'reject')) {\n        reviewReasons.push('conflicting_evidence');\n        evidenceAssessment.conflicting_signals.push('verdict=reject without contradicting physical evidence despite counterfactual_flipped=true');\n      }\n      if (body.supporting_abuse_points.length === 0) reviewReasons.push('no_supporting_abuse_points');\n    } else if (verdict === 'accept') {\n      if (body.is_maybe_true !== true) reviewReasons.push('accept_without_plausibility');\n      if (body.is_confirmed_abusive !== false) {\n        reviewReasons.push('conflicting_evidence');\n        evidenceAssessment.conflicting_signals.push('verdict=accept conflicts with is_confirmed_abusive=true');\n      }\n      if (evCheck && evCheck.favors === 'reject') {\n        reviewReasons.push('conflicting_evidence');\n        evidenceAssessment.conflicting_signals.push('verdict=accept conflicts with contradicting evidence_chain_verification');\n      }\n      if (body.accept_plausibility_points.length === 0) reviewReasons.push('no_plausibility_points');\n    } else {\n      reviewReasons.push('unknown_verdict');\n    }\n\n    if (reviewReasons.length === 0 && (verdict === 'accept' || verdict === 'reject')) route = verdict;\n  } else {\n    reviewReasons.push(error_code);\n  }\n\n  const uniqReasons = Array.from(new Set(reviewReasons));\n  return {\n    route,\n    review_reason: uniqReasons.join(','),\n    review_reasons: uniqReasons,\n    error_code,\n    error_message,\n    http_status,\n    backend_http_status: status,\n    backend_response: body || (res.body === undefined ? null : res.body),\n    checks_evaluation: checksEval,\n    evidence_assessment: evidenceAssessment,\n    resolved_return_id: resolvedReturn,\n    resolved_investigation_id: resolvedInv,\n  };\n\n  function validateChecks(tc, minCompleted) {\n    const issues = [];\n    const malformedOrUnknown = [];\n    const seen = {};\n    const statusOf = {};\n    const byName = {};\n    const skippedChecks = [];\n    const warningChecks = [];\n    let completed = 0, skipped = 0, warnings = 0;\n\n    for (let i = 0; i < tc.length; i++) {\n      const e = tc[i];\n      if (!isObj(e) || typeof e.check_name !== 'string' || typeof e.status !== 'string') {\n        issues.push('entry_' + i + '_malformed');\n        malformedOrUnknown.push('entry_' + i + '_malformed');\n        continue;\n      }\n      const name = str(e.check_name);\n      const st = str(e.status);\n      if (RECOGNIZED_CHECKS.indexOf(name) === -1) {\n        issues.push('unknown_check:' + (name || 'entry_' + i));\n        malformedOrUnknown.push('unknown_check:' + (name || 'entry_' + i));\n        continue;\n      }\n      if (seen[name]) {\n        issues.push('duplicate_check:' + name);\n        malformedOrUnknown.push('duplicate_check:' + name);\n        continue;\n      }\n      seen[name] = true;\n      statusOf[name] = st;\n      byName[name] = e;\n      if (ALLOWED_STATUSES.indexOf(st) === -1) {\n        issues.push('unexpected_status:' + name);\n        malformedOrUnknown.push('unexpected_status:' + name);\n        continue;\n      }\n      if (typeof e.finding !== 'string' || e.finding.trim() === '') {\n        issues.push('missing_finding:' + name);\n        malformedOrUnknown.push('missing_finding:' + name);\n      }\n      if (typeof e.favors !== 'string' || ALLOWED_FAVORS.indexOf(e.favors) === -1) {\n        issues.push('invalid_favors:' + name);\n        malformedOrUnknown.push('invalid_favors:' + name);\n      }\n      if (st === 'completed') completed++;\n      else if (st === 'skipped') { skipped++; skippedChecks.push(name); }\n      else if (st === 'warning') { warnings++; warningChecks.push(name); issues.push('warning_check:' + name); }\n    }\n\n    const missingEssential = [];\n    if (ESSENTIAL_CHECKS_VERIFIED && ESSENTIAL_CHECKS.length > 0) {\n      for (const n of ESSENTIAL_CHECKS) {\n        if (!seen[n] || statusOf[n] !== 'completed') {\n          missingEssential.push(n);\n          issues.push('essential_check_not_completed:' + n);\n        }\n      }\n    } else {\n      issues.push('essential_checks_not_defined');\n    }\n\n    if (skipped > 0) issues.push('skipped_checks_present:' + skippedChecks.join(','));\n    if (completed < minCompleted) issues.push('too_few_completed_checks:' + completed + '<' + minCompleted);\n\n    return {\n      ok: issues.length === 0,\n      issues,\n      malformed_or_unknown_issues: malformedOrUnknown,\n      completed_count: completed,\n      skipped_count: skipped,\n      warning_count: warnings,\n      skipped_checks: skippedChecks,\n      warning_checks: warningChecks,\n      missing_essential_checks: missingEssential,\n      returned_count: tc.length,\n      min_completed_required: minCompleted,\n      essential_checks_verified: ESSENTIAL_CHECKS_VERIFIED,\n      missing_recognized_checks: RECOGNIZED_CHECKS.filter((n) => !seen[n]),\n      by_name: byName,\n    };\n  }\n}"
+      },
+      "id": "cc0c4e8d-9d35-4da0-b3de-bbb45a83be78",
+      "name": "Evaluate Stage-2 Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1552,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "reject",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "reject"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "accept",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "accept"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "human_review"
+        }
+      },
+      "id": "80775f86-7399-4992-9d23-cec149b9fcdb",
+      "name": "Decision Router",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1856,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b1",
+              "name": "action_taken",
+              "type": "string",
+              "value": "reject_recommendation_recorded_pending_authorized_review"
+            },
+            {
+              "id": "b2",
+              "name": "merchant_action",
+              "type": "string",
+              "value": "not_executed_external_merchant_integration_not_configured"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "432f26b5-f400-4776-8230-3278fec9b656",
+      "name": "Action: Record Reject Recommendation",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2528,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ev = $('Evaluate Stage-2 Response').first().json;\nconst act = $input.first().json;\nconst isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);\ntry {\n  // Single-instance static workflow data for dev/hackathon idempotency (see Duplicate Guard).\n  const sd = $getWorkflowStaticData('global');\n  sd.claims = sd.claims || {};\n  const failed = !!ev.error_code;\n  const r = isObj(ev.backend_response) ? ev.backend_response : {};\n  const pick = (k) => (r[k] === undefined ? null : r[k]);\n\n  // Release duplicate claim when execution fails so retries succeed; retain on non-error completions.\n  if (failed) {\n    if (ev.dedupe_key) delete sd.claims[ev.dedupe_key];\n  } else if (ev.dedupe_key) {\n    sd.claims[ev.dedupe_key] = {\n      state: 'done',\n      ts: Date.now(),\n      execution_id: ev.workflow_execution_id,\n      organization_id: ev.organization_id,\n      return_id: ev.return_id || pick('return_id') || null,\n      investigation_id: pick('investigation_id') || ev.investigation_id || null,\n      stage2_escalation_record_id: pick('id'),\n    };\n  }\n\n  const outcome = failed ? 'sent_for_human_review'\n    : ev.route === 'reject' ? 'reject_recommended'\n    : ev.route === 'accept' ? 'accept_recommended'\n    : 'sent_for_human_review';\n  const status = failed ? 'failed_routed_to_human_review'\n    : ev.route === 'reject' ? 'verified_abuse_reject_recommended'\n    : ev.route === 'accept' ? 'plausible_genuine_accept_recommended'\n    : 'human_review_required';\n  const executionStatus = failed ? 'failed' : 'completed';\n  const recommendation = (!failed && (ev.route === 'reject' || ev.route === 'accept')) ? ev.route : null;\n  const humanReviewRequired = recommendation === null;\n  const resolvedInvId = pick('investigation_id') || ev.investigation_id || null;\n  const resolvedReturnId = pick('return_id') || ev.return_id || null;\n  const humanReviewReasons = Array.isArray(ev.review_reasons) && ev.review_reasons.length\n    ? ev.review_reasons\n    : (ev.review_reason ? String(ev.review_reason).split(',').filter(Boolean) : []);\n\n  const supportingEvidence = {\n    why_escalated: pick('why_escalated') || [],\n    supporting_abuse_points: pick('supporting_abuse_points') || [],\n    accept_plausibility_points: pick('accept_plausibility_points') || [],\n    counterfactual_flipped: pick('counterfactual_flipped'),\n  };\n  const errorDetails = failed ? {\n    error_code: ev.error_code,\n    error_message: ev.error_message || null,\n    backend_http_status: ev.backend_http_status,\n    backend_error: isObj(r.error) ? r.error : (r.detail || null),\n  } : null;\n\n  const record = {\n    event: {\n      dedupe_key: ev.dedupe_key,\n      received_at: ev.received_at,\n      trigger_reason: ev.trigger_reason || null,\n      escalation_reason: ev.escalation_reason || null,\n      workflow_id: ev.workflow_id || null,\n      request_n8n_execution_id: ev.caller_n8n_execution_id || null,\n    },\n    execution_id: ev.workflow_execution_id,\n    workflow_execution_id: ev.workflow_execution_id,\n    backend_request_id: pick('request_id'),\n    stage2_escalation_record_id: pick('id'),\n    backend_record_id: pick('id'),\n    backend_investigation_id: pick('investigation_id'),\n    organization_id: ev.organization_id,\n    return_id: resolvedReturnId,\n    prediction_id: pick('prediction_id') || ev.prediction_id || null,\n    investigation_id: resolvedInvId,\n    stage1_decision: pick('stage1_decision'),\n    stage1_abuse_probability: pick('stage1_abuse_probability'),\n    verdict: pick('verdict'),\n    confidence: pick('verdict_confidence'),\n    verdict_confidence: pick('verdict_confidence'),\n    is_maybe_true: pick('is_maybe_true'),\n    is_confirmed_abusive: pick('is_confirmed_abusive'),\n    why_escalated: pick('why_escalated') || [],\n    investigation_checks: pick('thorough_checks') || [],\n    thorough_checks: pick('thorough_checks') || [],\n    checks_evaluation: ev.checks_evaluation === undefined ? null : ev.checks_evaluation,\n    supporting_evidence: supportingEvidence,\n    supporting_abuse_points: pick('supporting_abuse_points') || [],\n    accept_plausibility_points: pick('accept_plausibility_points') || [],\n    reasoning_summary: pick('reasoning_summary'),\n    counterfactual_flipped: pick('counterfactual_flipped'),\n    agent_execution_mode: pick('agent_execution_mode'),\n    llm_provider: pick('llm_provider'),\n    llm_model: pick('llm_model'),\n    backend_response: ev.backend_response === undefined ? null : ev.backend_response,\n    backend_http_status: ev.backend_http_status,\n    routing_outcome: ev.route,\n    route: ev.route,\n    execution_status: executionStatus,\n    human_review_reasons: humanReviewReasons,\n    review_reason: ev.review_reason || null,\n    human_review: act.human_review_summary || null,\n    backend_audit_persisted: Boolean(!failed && pick('id')),\n    error_code: ev.error_code || null,\n    error_message: ev.error_message || null,\n    error_details: errorDetails,\n    action_taken: act.action_taken,\n    merchant_action: act.merchant_action,\n    execution_timestamp: new Date().toISOString(),\n  };\n\n  return [{ json: {\n    http_status: ev.http_status || 200,\n    record,\n    response: {\n      status,\n      execution_status: executionStatus,\n      outcome,\n      routing_outcome: ev.route,\n      route: ev.route,\n      recommendation,\n      verdict: pick('verdict'),\n      confidence: pick('verdict_confidence'),\n      human_review_required: humanReviewRequired,\n      human_review_reasons: humanReviewReasons,\n      human_review: act.human_review_summary || null,\n      action_taken: act.action_taken,\n      merchant_action: act.merchant_action,\n      backend_audit_persisted: record.backend_audit_persisted,\n      execution_id: ev.workflow_execution_id,\n      workflow_execution_id: ev.workflow_execution_id,\n      organization_id: ev.organization_id,\n      return_id: resolvedReturnId,\n      investigation_id: resolvedInvId,\n      stage2_escalation_record_id: pick('id'),\n      investigation_checks: pick('thorough_checks') || [],\n      supporting_evidence: supportingEvidence,\n      reasoning_summary: pick('reasoning_summary'),\n      backend_http_status: ev.backend_http_status,\n      error_code: ev.error_code || null,\n      error_details: errorDetails,\n      record,\n    },\n  } }];\n} catch (e) {\n  try {\n    const sd2 = $getWorkflowStaticData('global');\n    if (sd2.claims && ev && ev.dedupe_key) delete sd2.claims[ev.dedupe_key];\n  } catch (e2) {}\n  return [{ json: {\n    http_status: 500,\n    response: {\n      status: 'failed_routed_to_human_review',\n      execution_status: 'failed',\n      outcome: 'sent_for_human_review',\n      routing_outcome: 'human_review',\n      route: 'review',\n      recommendation: null,\n      verdict: null,\n      confidence: null,\n      human_review_required: true,\n      human_review_reasons: ['WORKFLOW_EXECUTION_FAILURE'],\n      human_review: null,\n      execution_id: ev ? ev.workflow_execution_id : null,\n      workflow_execution_id: ev ? ev.workflow_execution_id : null,\n      organization_id: ev ? ev.organization_id : null,\n      return_id: ev ? ev.return_id : null,\n      investigation_id: ev ? ev.investigation_id : null,\n      stage2_escalation_record_id: null,\n      investigation_checks: [],\n      supporting_evidence: null,\n      reasoning_summary: null,\n      backend_http_status: ev ? ev.backend_http_status : null,\n      error_code: 'WORKFLOW_EXECUTION_FAILURE',\n      error_details: { error_code: 'WORKFLOW_EXECUTION_FAILURE', message: 'Audit record step failed unexpectedly; treat this return as needing human review' },\n      message: 'Audit record step failed unexpectedly; treat this return as needing human review',\n      backend_response: ev && ev.backend_response !== undefined ? ev.backend_response : null,\n    },\n  } }];\n}"
+      },
+      "id": "396646be-4eee-44fd-b9cd-50bde4cadb47",
+      "name": "Finalize Audit Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2752,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": "={{ $json.http_status }}"
+        }
+      },
+      "id": "f703377d-7a1a-4ab4-a605-ddc887d452c2",
+      "name": "Respond Execution Status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2976,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "e1",
+              "name": "action_taken",
+              "type": "string",
+              "value": "accept_recommendation_recorded_pending_approval_process"
+            },
+            {
+              "id": "e2",
+              "name": "merchant_action",
+              "type": "string",
+              "value": "not_executed_external_merchant_integration_not_configured"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "693b9742-2f99-4a60-89fd-92cd41eec499",
+      "name": "Action: Record Accept Recommendation",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2528,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ev = $('Evaluate Stage-2 Response').first().json;\nconst isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);\nconst r = isObj(ev.backend_response) ? ev.backend_response : {};\nconst invId = r.investigation_id || ev.investigation_id || null;\nconst retId = r.return_id || ev.return_id || null;\nconst backendRec = (!ev.error_code && typeof r.verdict === 'string') ? r.verdict.toLowerCase() : null;\nconst conf = (typeof r.verdict_confidence === 'number' && Number.isFinite(r.verdict_confidence)) ? r.verdict_confidence : null;\nconst reasons = Array.isArray(ev.review_reasons) && ev.review_reasons.length\n  ? ev.review_reasons\n  : (ev.review_reason ? String(ev.review_reason).split(',').filter(Boolean) : ['human_review_required']);\nconst missingOrConflicting = ev.evidence_assessment || {\n  missing_essential_checks: [],\n  skipped_checks: [],\n  warning_checks: [],\n  conflicting_signals: [],\n};\n\nlet nextAction;\nif (ev.error_code) {\n  nextAction = invId\n    ? `Resolve backend/workflow error (${ev.error_code}) and complete manual review on investigation '${invId}' via PATCH /api/v1/investigations/${invId}/review.`\n    : `Resolve error (${ev.error_code}) and perform manual review for return '${retId || 'unknown'}' before any refund decision.`;\n} else if (invId) {\n  nextAction = `Human reviewer must inspect the Stage-2 evidence/reasoning and record final review resolution via PATCH /api/v1/investigations/${invId}/review.`;\n} else {\n  nextAction = `Human reviewer must open or review an investigation for return '${retId || 'unknown'}' before any merchant refund/rejection action.`;\n}\n\nreturn [{\n  json: {\n    status: 'human_review_required',\n    action_taken: 'human_review_required',\n    review_queue_persisted: false,\n    merchant_action: 'not_executed_external_merchant_integration_not_configured',\n    human_review_summary: {\n      status: 'human_review_required',\n      review_queue_persisted: false,\n      why_human_review_required: reasons,\n      investigation_id: invId,\n      return_id: retId,\n      backend_recommendation: backendRec,\n      confidence: conf,\n      missing_or_conflicting_evidence: missingOrConflicting,\n      next_required_review_action: nextAction,\n    },\n  },\n}];"
+      },
+      "id": "38269f2d-a5ea-46d7-a89f-43404282fd14",
+      "name": "Action: Require Human Review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2528,
+        896
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": "={{ $json.http_status || 200 }}"
+        }
+      },
+      "id": "7f4f1be3-1a31-47f2-80f9-745f3d5bb5e2",
+      "name": "Respond Duplicate or Guard Failure",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1440,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": "={{ $json.http_status }}"
+        }
+      },
+      "id": "b3ed7870-8ab6-4fb7-ae0b-107e505b8164",
+      "name": "Respond Invalid Event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        912,
+        288
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Receive Stage-1 Escalation": {
+      "main": [
+        [
+          {
+            "node": "Deployment Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deployment Config": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "Is Input Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Input Valid": {
+      "main": [
+        [
+          {
+            "node": "Duplicate Guard",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate Guard": {
+      "main": [
+        [
+          {
+            "node": "Is New Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Event": {
+      "main": [
+        [
+          {
+            "node": "Call Stage-2 Investigation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Duplicate or Guard Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Stage-2 Investigation": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Stage-2 Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Stage-2 Response": {
+      "main": [
+        [
+          {
+            "node": "Decision Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision Router": {
+      "main": [
+        [
+          {
+            "node": "Action: Record Reject Recommendation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Action: Record Accept Recommendation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Action: Require Human Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action: Record Reject Recommendation": {
+      "main": [
+        [
+          {
+            "node": "Finalize Audit Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize Audit Record": {
+      "main": [
+        [
+          {
+            "node": "Respond Execution Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action: Record Accept Recommendation": {
+      "main": [
+        [
+          {
+            "node": "Finalize Audit Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action: Require Human Review": {
+      "main": [
+        [
+          {
+            "node": "Finalize Audit Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "versionId": "c3cdeff2-2297-4147-b84c-0a1b204f7ae3",
+  "meta": {
+    "instanceId": "215421797ac72109a8f8e41489ba660ebb3aae479fbed4466c7a6f8626072c5b"
+  },
+  "nodeGroups": [
+    {
+      "id": "38d200e5-3a9a-4451-8a38-03d8668568d2",
+      "name": "Validate event",
+      "nodeIds": [
+        "513e5057-3658-4b22-8aa4-6d6df2dea4fb",
+        "c792d65c-f062-4750-b1f9-8180309f39f6",
+        "004e6b77-69ae-4170-ae85-3e5c894c645c"
+      ],
+      "description": "Checks the webhook payload, backend resolver identifiers, URL configuration, and trusted organization scope before hitting the backend"
+    },
+    {
+      "id": "6196c0df-bf78-45a9-91f8-7a33aede903b",
+      "name": "Block duplicates",
+      "nodeIds": [
+        "fce895c9-4b8a-471f-922d-aee93692d75e",
+        "0655a3b1-87d2-40b6-ab8e-e94e041a659e"
+      ],
+      "description": "Claims each investigation/event once per organization (never keyed on bare org+return_id); releases claims when executions fail and preserves dev static-data caveats"
+    },
+    {
+      "id": "3e0c88d8-0a48-44d2-80f3-81ae18dbee58",
+      "name": "Run Stage-2 investigation",
+      "nodeIds": [
+        "42a6602d-3f18-4be3-ac36-ba4133104ecd",
+        "cc0c4e8d-9d35-4da0-b3de-bbb45a83be78"
+      ],
+      "description": "Calls FastAPI POST /api/v1/escalations/automate with retries and validates EscalationAutomationAgent checks, confidence, and evidence consistency"
+    },
+    {
+      "id": "7797e296-23f3-4723-86a9-4acd5414b933",
+      "name": "Route and record outcome",
+      "nodeIds": [
+        "80775f86-7399-4992-9d23-cec149b9fcdb",
+        "432f26b5-f400-4776-8230-3278fec9b656",
+        "693b9742-2f99-4a60-89fd-92cd41eec499",
+        "38269f2d-a5ea-46d7-a89f-43404282fd14",
+        "396646be-4eee-44fd-b9cd-50bde4cadb47",
+        "f703377d-7a1a-4ab4-a605-ddc887d452c2"
+      ],
+      "description": "Routes abuse, genuine, and review cases safely with explicit recommendations or human_review_required status and returns the full execution audit envelope"
+    }
+  ],
+  "id": "1A3RnUKxpOzeDSSx",
+  "tags": []
+}
